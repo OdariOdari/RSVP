@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>RSVP Reader</title>
+
+<link rel="stylesheet" href="./open-dyslexic-regular.css">
+
+<style>
+:root{
+  --bg:#0a0a0a;
+  --panel:#141414;
+  --panel2:#1e1e1e;
+  --fg:#ededed;
+  --muted:#9a9a9a;
+  --red:#e03a3a;
+  --accent:#2a2a2a;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;}
+.view{display:none;height:100%}
+.view.active{display:flex}
+
+/* INPUT */
+#input{justify-content:center;align-items:center}
+.card{width:760px;max-width:95%;background:var(--panel);padding:28px;border-radius:14px;}
+textarea{width:100%;height:240px;background:var(--panel2);color:var(--fg);border:none;padding:14px;border-radius:10px;resize:none;}
+.toolbar{display:flex;gap:10px;margin-top:16px;align-items:center;}
+button,select,input[type=range]{background:var(--accent);color:var(--fg);border:none;padding:10px 14px;border-radius:10px;}
+button.primary{background:var(--red);font-weight:600;}
+button.danger{background:#5a1d1d;}
+.note{margin-top:12px;font-size:13px;color:var(--muted);}
+.legend{margin-top:18px;padding:14px;background:#111;border-radius:10px;font-size:13px;color:var(--muted);line-height:1.6;}
+.legend b{color:var(--fg);}
+
+/* READER */
+#reader{flex-direction:column;}
+#topbar{display:flex;justify-content:space-between;align-items:center;padding:14px 18px;background:#0f0f0f;border-bottom:1px solid #1f1f1f;font-size:13px;}
+.group{display:flex;align-items:center;gap:8px;}
+.group label{color:var(--muted);font-size:12px;}
+#wordwrap{flex:1;display:flex;justify-content:center;align-items:center;}
+#word{font-size:64px;white-space:nowrap;}
+.anchor{color:var(--red);}
+body.focus #topbar{display:none;}
+body.focus #word{font-size:80px;}
+</style>
+</head>
+<body>
+
+<!-- INPUT -->
+<div id="input" class="view active">
+  <div class="card">
+    <textarea id="textInput" placeholder="Paste text here or load a PDF…"></textarea>
+
+    <div class="toolbar">
+      <input type="file" id="pdfInput" accept="application/pdf">
+      <select id="fontSelect">
+        <option value="system">System Font</option>
+        <option value="dyslexic">OpenDyslexic</option>
+      </select>
+      <button id="startBtn" class="primary">Start Reading</button>
+      <button id="resetBtn" class="danger">Reset Count</button>
+    </div>
+
+    <div class="note">
+      Lifetime words read: <b><span id="lifetime">0</span></b>
+    </div>
+
+    <div class="legend">
+      <b>Keyboard shortcuts</b><br>
+      Space — Pause / Resume<br>
+      ← / → — Previous / Next word<br>
+      F — Focus mode<br>
+      Esc — Exit reader
+    </div>
+  </div>
+</div>
+
+<!-- READER -->
+<div id="reader" class="view">
+  <div id="topbar">
+    <div class="group">
+      <button id="pauseBtn">Pause</button>
+      <button id="backBtn">Back</button>
+    </div>
+
+    <div class="group">
+      <label for="wpm">WPM</label>
+      <input type="range" id="wpm" min="100" max="900">
+    </div>
+
+    <div class="group">
+      <label for="anchorShift">Anchor</label>
+      <input type="range" id="anchorShift" min="-3" max="3">
+    </div>
+
+    <div class="group">
+      <span id="stats"></span>
+    </div>
+  </div>
+
+  <div id="wordwrap">
+    <div id="word"></div>
+  </div>
+</div>
+
+<script type="module">
+/* ===== DOM ===== */
+const textInput = document.getElementById("textInput");
+const fontSelect = document.getElementById("fontSelect");
+const startBtn = document.getElementById("startBtn");
+const pauseBtn = document.getElementById("pauseBtn");
+const backBtn = document.getElementById("backBtn");
+const resetBtn = document.getElementById("resetBtn");
+const pdfInput = document.getElementById("pdfInput");
+
+const inputView = document.getElementById("input");
+const readerView = document.getElementById("reader");
+
+const wordEl = document.getElementById("word");
+const statsEl = document.getElementById("stats");
+const lifetimeEl = document.getElementById("lifetime");
+
+const wpmInput = document.getElementById("wpm");
+const anchorInput = document.getElementById("anchorShift");
+
+/* ===== STATE ===== */
+let words=[], idx=0, timer=null, running=false;
+let lifetime = Number(localStorage.getItem("lifetimeWords")||0);
+lifetimeEl.textContent = lifetime;
+wpmInput.value = localStorage.getItem("wpm") || 300;
+anchorInput.value = localStorage.getItem("anchorShift") || 0;
+
+/* ===== HELPERS ===== */
+const clean = t => t.replace(/\s+/g," ").trim();
+const baseAnchor = n => Math.max(0, Math.floor(n/2)-1);
+function split(t){ return t.split(" ").map(w=>({t:w,end:/[.!?]$/.test(w),soft:/[,;:]$/.test(w)})); }
+function draw(){
+  const w = words[idx];
+  let a = baseAnchor(w.t.length) + Number(anchorInput.value);
+  a = Math.max(0, Math.min(a, w.t.length-1));
+  wordEl.innerHTML = w.t.slice(0,a)+`<span class="anchor">${w.t[a]}</span>`+w.t.slice(a+1);
+}
+function advance(){
+  if(!running || idx >= words.length) return;
+  draw();
+  idx++; lifetime++;
+  lifetimeEl.textContent = lifetime;
+  localStorage.setItem("lifetimeWords", lifetime);
+  const base = 60000 / wpmInput.value;
+  const w = words[idx-1];
+  const delay = w?.end ? base*1.6 : w?.soft ? base*1.2 : base;
+  statsEl.textContent = `Words ${idx}`;
+  timer = setTimeout(advance, delay);
+}
+
+/* ===== CONTROLS ===== */
+function start(){
+  const t = clean(textInput.value);
+  if(!t) return alert("No text loaded");
+  words = split(t); idx=0; running=true;
+  document.body.style.fontFamily = fontSelect.value==="dyslexic" ? "OpenDyslexic,sans-serif" : "system-ui,sans-serif";
+  inputView.classList.remove("active"); readerView.classList.add("active");
+  advance();
+}
+function toggle(){ running=!running; if(running) advance(); else clearTimeout(timer); }
+function back(){ clearTimeout(timer); running=false; readerView.classList.remove("active"); inputView.classList.add("active"); }
+function resetCount(){ if(confirm("Reset lifetime word count?")){ lifetime=0; localStorage.setItem("lifetimeWords",0); lifetimeEl.textContent=0; } }
+
+/* ===== EVENTS ===== */
+startBtn.onclick = start;
+pauseBtn.onclick = toggle;
+backBtn.onclick = back;
+resetBtn.onclick = resetCount;
+wpmInput.oninput = () => localStorage.setItem("wpm", wpmInput.value);
+anchorInput.oninput = () => localStorage.setItem("anchorShift", anchorInput.value);
+document.addEventListener("keydown", e=>{
+  if(!readerView.classList.contains("active")) return;
+  if(e.code==="Space"){ e.preventDefault(); toggle(); }
+  if(e.key==="f") document.body.classList.toggle("focus");
+  if(e.key==="Escape") back();
+});
+
+/* ===== PDF IMPORT ===== */
+let pdfjs=null, pdfLoaded=false;
+async function loadPdfLib(){ if(pdfLoaded) return; pdfjs = await import("./pdf.mjs"); pdfjs.GlobalWorkerOptions.workerSrc="./pdf.worker.mjs"; pdfLoaded=true; }
+pdfInput.addEventListener("change", async e=>{
+  const file = e.target.files[0]; if(!file) return;
+  await loadPdfLib();
+  const pdf = await pdfjs.getDocument({data: await file.arrayBuffer()}).promise;
+  let text="";
+  for(let i=1;i<=pdf.numPages;i++){
+    const page = await pdf.getPage(i);
+    const content = await page.getTextContent();
+    text += content.items.map(it=>it.str).join(" ")+" ";
+  }
+  textInput.value = clean(text);
+});
+</script>
+
+</body>
+</html>
